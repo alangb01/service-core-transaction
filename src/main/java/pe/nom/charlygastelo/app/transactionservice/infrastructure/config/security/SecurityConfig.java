@@ -25,10 +25,13 @@ public class SecurityConfig {
                 .csrf(ServerHttpSecurity.CsrfSpec::disable)
                 .httpBasic(ServerHttpSecurity.HttpBasicSpec::disable)
                 .formLogin(ServerHttpSecurity.FormLoginSpec::disable)
-                .authorizeExchange(ex -> ex
-                        .pathMatchers(securityPermitPathsProperties.getPermitPaths().toArray(String[]::new)).permitAll()
-                        .anyExchange().authenticated()
-                )
+                .authorizeExchange(ex -> {
+                    if (!securityPermitPathsProperties.getPermitPaths().isEmpty()) {
+                        ex.pathMatchers(securityPermitPathsProperties.getPermitPaths().toArray(String[]::new))
+                                .permitAll();
+                    }
+                    ex.anyExchange().authenticated();
+                })
                 .addFilterAt(jwtAuthenticationFilter, SecurityWebFiltersOrder.AUTHENTICATION)
                 .build();
     }

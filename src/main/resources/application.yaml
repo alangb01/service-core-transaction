@@ -1,3 +1,11 @@
 spring:
   application:
     name: service-core-transaction
+
+security:
+  jwt:
+    public-key: classpath:publicKey.pem
+
+security:
+  jwt:
+    public-key: classpath:publicKey.pem

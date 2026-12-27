@@ -1,5 +1,6 @@
 package pe.nom.charlygastelo.app.transactionservice.infrastructure.config.security;
 
+import java.util.List;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -11,9 +12,12 @@ import org.springframework.util.AntPathMatcher;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebFilter;
 import org.springframework.web.server.WebFilterChain;
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.Jws;
+import io.jsonwebtoken.JwtException;
+import io.jsonwebtoken.JwtParser;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import pe.nom.charlygastelo.app.transactionservice.infrastructure.adapter.out.client.AuthClientAdapter;
 import reactor.core.publisher.Mono;
 
 
@@ -25,12 +29,12 @@ public class JwtValidationFilter implements WebFilter {
     private final AntPathMatcher matcher = new AntPathMatcher();
     private final SecurityPermitPathsProperties securityPermitPathsProperties;
 
-    private final AuthClientAdapter authClient; // WebClient hacia auth-service
+    private final JwtParser jwtParser;
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
         String path = exchange.getRequest().getPath().toString();
-        log.info("path requested {}", path);
+        log.debug("path requested {}", path);
 
         if (isPublicPath(path)) {
             return chain.filter(exchange);
@@ -47,34 +51,43 @@ public class JwtValidationFilter implements WebFilter {
 
         String token = authHeader.substring(7);
 
-        log.info("bearer {}", token);
-        return authClient.validate(token)
-                .flatMap(response -> {
+        Claims claims;
+        try {
+            Jws<Claims> parsedToken = jwtParser.parseSignedClaims(token);
+            if (!"RS256".equals(parsedToken.getHeader().getAlgorithm())) {
+                return unauthorized(exchange);
+            }
+            claims = parsedToken.getPayload();
+        } catch (JwtException | IllegalArgumentException exception) {
+            log.debug("JWT validation failed", exception);
+            return unauthorized(exchange);
+        }
 
-                    if (!response.valid()) {
-                        return unauthorized(exchange);
-                    }
+        Object userIdClaim = claims.get("userId");
+        String userId = userIdClaim instanceof String value ? value : claims.getSubject();
+        Object customerIdClaim = claims.get("customerId");
+        String customerId = customerIdClaim instanceof String value ? value : null;
+        Object rolesClaim = claims.get("roles");
 
-                    UserPrincipal principal = new UserPrincipal(
-                            response.userId(),
-                            response.customerId(),
-                            response.roles()
-                    );
+        if (userId == null || claims.getExpiration() == null || !(rolesClaim instanceof List<?> roles)
+                || roles.stream().anyMatch(role -> !(role instanceof String))) {
+            return unauthorized(exchange);
+        }
 
-                    UsernamePasswordAuthenticationToken authentication =
-                            new UsernamePasswordAuthenticationToken(
-                                    principal,
-                                    null,
-                                    response.roles().stream()
-                                            .map(role -> new SimpleGrantedAuthority("ROLE_" + role))
-                                            .toList()
-                            );
+        List<String> roleNames = roles.stream().map(String.class::cast).toList();
+        UserPrincipal principal = new UserPrincipal(userId, customerId, roleNames);
+        UsernamePasswordAuthenticationToken authentication =
+                new UsernamePasswordAuthenticationToken(
+                        principal,
+                        null,
+                        roleNames.stream()
+                                .map(role -> new SimpleGrantedAuthority("ROLE_" + role))
+                                .toList()
+                );
+        SecurityContextImpl context = new SecurityContextImpl(authentication);
 
-                    SecurityContextImpl context = new SecurityContextImpl(authentication);
-
-                    return chain.filter(exchange)
-                            .contextWrite(ReactiveSecurityContextHolder.withSecurityContext(Mono.just(context)));
-                });
+        return chain.filter(exchange)
+                .contextWrite(ReactiveSecurityContextHolder.withSecurityContext(Mono.just(context)));
     }
 
     private boolean isPublicPath(String path) {
